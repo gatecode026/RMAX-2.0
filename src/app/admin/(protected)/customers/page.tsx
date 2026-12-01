@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import AdminPageHeader from "@/components/admin/common/AdminPageHeader";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, SlidersHorizontal, Search, Mail, Phone, Eye, Download, UserPlus, X, AlertCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, SlidersHorizontal, Search, Mail, Phone, Eye, Download, UserPlus, X, AlertCircle, Trash2 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 
 interface CustomerItem {
@@ -27,6 +28,10 @@ export default function AdminCustomersPage() {
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState("All");
   const [selectedCust, setSelectedCust] = useState<CustomerItem | null>(null);
+  // Bulk delete: only registered accounts can be selected (quote-only contacts are not accounts).
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // New Customer Modal
   const [showAddModal, setShowAddModal] = useState(false);
@@ -163,6 +168,26 @@ export default function AdminCustomersPage() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const paged = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const selectable = paged.filter((c) => c.registered);
+  const allSelected = selectable.length > 0 && selectable.every((c) => selected.has(c.id));
+  const toggleOne = (id: string) => setSelected((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleAll = () => setSelected((p) => { const n = new Set(p); selectable.forEach((c) => (allSelected ? n.delete(c.id) : n.add(c.id))); return n; });
+  const handleBulkDelete = async () => {
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/admin/customers", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...selected] }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { error("Delete Failed", data.error || "Could not delete the selected customers."); return; }
+      success("Customers Deleted", `${data.deleted.length} customer(s) removed.`);
+      setSelected(new Set());
+      setConfirmDelete(false);
+      fetchCustomers();
+    } catch {
+      error("Network Error", "Unable to delete customers at this time.");
+    } finally {
+      setDeleting(false);
+    }
+  };
   const typeCount = (t: string) => customers.filter((c) => t === "All" || c.type.toLowerCase() === t.toLowerCase()).length;
 
   // Removable chips for every active filter
@@ -404,9 +429,23 @@ export default function AdminCustomersPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
+            {selected.size > 0 && (
+              <div className="flex items-center justify-between gap-3 border-b border-[#E5EBF4] bg-[#EBF2FC] px-5 py-2.5 text-xs font-semibold text-[#0B2450]">
+                <span>{selected.size} selected</span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setSelected(new Set())} className="rounded-lg px-3 py-1.5 text-slate-600 hover:bg-white/60">Clear</button>
+                  <button type="button" onClick={() => setConfirmDelete(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-white hover:bg-rose-700">
+                    <Trash2 className="size-3.5" /> Delete selected
+                  </button>
+                </div>
+              </div>
+            )}
             <table className="w-full min-w-max text-left text-sm">
               <thead className="whitespace-nowrap border-b border-[#E5EBF4] bg-[#F8FAFC] text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 <tr>
+                  <th className="w-10 py-3.5 pl-5">
+                    <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={selectable.length === 0} aria-label="Select all customers on this page" className="size-4 cursor-pointer accent-[#10469B]" />
+                  </th>
                   {sortTh("name", "Customer Name")}
                   {sortTh("organization", "Organization")}
                   {sortTh("type", "Type")}
@@ -419,7 +458,10 @@ export default function AdminCustomersPage() {
               </thead>
               <tbody className="divide-y divide-[#E5EBF4]">
                 {paged.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/80 transition-colors">
+                  <tr key={c.id} onClick={() => setSelectedCust(c)} className={`cursor-pointer transition-colors hover:bg-slate-50/80 ${selected.has(c.id) ? "bg-[#EBF2FC]/50" : ""}`}>
+                    <td className="w-10 py-4 pl-5" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} disabled={!c.registered} title={c.registered ? undefined : "Quote contact — not an account"} aria-label={`Select ${c.name}`} className="size-4 cursor-pointer accent-[#10469B] disabled:cursor-not-allowed disabled:opacity-30" />
+                    </td>
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-3">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EBF2FC] text-xs font-bold text-[#10469B]">
@@ -454,7 +496,7 @@ export default function AdminCustomersPage() {
                     <td className="px-5 py-4 text-xs text-slate-500">{c.lastActive}</td>
                     <td className="px-5 py-4 text-right">
                       <button
-                        onClick={() => setSelectedCust(c)}
+                        onClick={(e) => { e.stopPropagation(); setSelectedCust(c); }}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         <Eye className="h-3.5 w-3.5" />
@@ -490,6 +532,16 @@ export default function AdminCustomersPage() {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete ${selected.size} customer${selected.size === 1 ? "" : "s"}?`}
+        description="Their accounts and carts will be removed permanently. Past orders and quotations are kept for records."
+        confirmLabel="Delete"
+        busy={deleting}
+        onConfirm={handleBulkDelete}
+        onCancel={() => setConfirmDelete(false)}
+      />
 
       {/* Add Customer Modal */}
       {showAddModal && (

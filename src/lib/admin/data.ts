@@ -32,9 +32,14 @@ export async function getAdminDashboardOverview() {
     // Counts and distinct values are computed by MongoDB; only the 50 rows the dashboard shows are fetched
     // (it used to load every user, service request and institution just to count and slice them).
     const NON_CUSTOMER_EMAILS = ["mukesh@rmaxelectro.com", "rmaxadmin@gmail.com", "rmaxmanager@gmail.com"];
+    // Orders/quotes are aggregated in MongoDB (totals, last-6-month buckets, per-model demand); only the newest 50 orders are fetched.
+    const today = new Date();
+    const sixStart = new Date(today.getFullYear(), today.getMonth() - 5, 1);
     const [
-      dbOrders,
-      dbQuotes,
+      recentOrdersRaw,
+      orderStatsAgg,
+      quoteDemand,
+      quoteOrgs,
       dbUsers,
       liveCustomers,
       userOrgs,
@@ -45,8 +50,27 @@ export async function getAdminDashboardOverview() {
       dbInstitutions,
       institutionNames,
     ] = await Promise.all([
-      Order.find().select("reference total createdAt status contact.fullName shippingAddress.organization items.slug items.title items.shortName").lean(),
-      QuoteRequest.find().select("organizationName preferredModel").lean(),
+      Order.find().select("reference total createdAt status contact.fullName shippingAddress.organization items.slug items.title items.shortName").sort({ createdAt: -1 }).limit(50).lean(),
+      Order.aggregate<{
+        totals: { n: number; rev: number }[];
+        months: { _id: { y: number; m: number }; orders: number; revenue: number }[];
+        demand: { _id: string; n: number }[];
+      }>([{
+        $facet: {
+          totals: [{ $group: { _id: null, n: { $sum: 1 }, rev: { $sum: "$total" } } }],
+          months: [
+            { $match: { createdAt: { $gte: sixStart } } },
+            { $group: { _id: { y: { $year: "$createdAt" }, m: { $month: "$createdAt" } }, orders: { $sum: 1 }, revenue: { $sum: "$total" } } },
+          ],
+          demand: [
+            { $unwind: "$items" },
+            { $group: { _id: { o: "$_id", s: "$items.slug" } } }, // one count per order per model
+            { $group: { _id: "$_id.s", n: { $sum: 1 } } },
+          ],
+        },
+      }]),
+      QuoteRequest.aggregate<{ _id: string; n: number }>([{ $match: { preferredModel: { $nin: [null, ""] } } }, { $group: { _id: "$preferredModel", n: { $sum: 1 } } }]),
+      QuoteRequest.distinct("organizationName"),
       User.find().select("name email role department status lastLoginAt createdAt updatedAt").sort({ createdAt: -1 }).limit(50).lean(),
       User.countDocuments({ $or: [{ role: "customer" }, { role: { $exists: false }, email: { $nin: NON_CUSTOMER_EMAILS } }] }),
       User.distinct("organization"),
@@ -60,27 +84,23 @@ export async function getAdminDashboardOverview() {
 
     // 1. Genuine KPI metrics
     // Orders and quotations are kept apart: these figures count real customer orders only.
-    const totalOrdersCount = dbOrders.length;
-    const liveRevenue = dbOrders.reduce((sum, o) => sum + (o.total || 0), 0);
+    const orderStats = orderStatsAgg[0];
+    const totalOrdersCount = orderStats?.totals[0]?.n ?? 0;
+    const liveRevenue = orderStats?.totals[0]?.rev ?? 0;
 
     const uniqueInstitutions = new Set(
       [
-        ...dbQuotes.map((q) => q.organizationName).filter(Boolean),
+        ...quoteOrgs.filter(Boolean),
         ...institutionNames.filter(Boolean),
         ...userOrgs.filter(Boolean),
       ].map((s) => String(s).trim().toLowerCase())
     );
 
     // Month-over-month change (this calendar month vs the previous one); 0 when neither month has data.
-    const today = new Date();
     const thisStart = new Date(today.getFullYear(), today.getMonth(), 1);
     const prevStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
     const pct = (cur: number, prev: number) => (prev > 0 ? Math.round(((cur - prev) / prev) * 100) : cur > 0 ? 100 : 0);
-    const inRange = (d: Date | string | undefined, from: Date, to: Date) => { const t = new Date(d || 0).getTime(); return t >= from.getTime() && t < to.getTime(); };
-    const monthOrders = (from: Date, to: Date) => dbOrders.filter((o) => inRange(o.createdAt, from, to));
-    const curOrders = monthOrders(thisStart, new Date(8.64e15));
-    const prevOrders = monthOrders(prevStart, thisStart);
-    const sum = (l: typeof dbOrders) => l.reduce((n, o) => n + (o.total || 0), 0);
+    const monthStat = (d: Date) => orderStats?.months.find((x) => x._id.y === d.getFullYear() && x._id.m === d.getMonth() + 1);
     const customerFilter: Record<string, unknown> = { $or: [{ role: "customer" }, { role: { $exists: false }, email: { $nin: NON_CUSTOMER_EMAILS } }] };
     const [curCustomers, prevCustomers, curInst, prevInst] = await Promise.all([
       User.countDocuments({ ...customerFilter, createdAt: { $gte: thisStart } }),
@@ -91,18 +111,16 @@ export async function getAdminDashboardOverview() {
 
     const kpis: KpiData = {
       totalOrders: totalOrdersCount,
-      ordersGrowth: pct(curOrders.length, prevOrders.length),
+      ordersGrowth: pct(monthStat(thisStart)?.orders ?? 0, monthStat(prevStart)?.orders ?? 0),
       totalCustomers: liveCustomers,
       customersGrowth: pct(curCustomers, prevCustomers),
       totalRevenue: liveRevenue,
-      revenueGrowth: pct(sum(curOrders), sum(prevOrders)),
+      revenueGrowth: pct(monthStat(thisStart)?.revenue ?? 0, monthStat(prevStart)?.revenue ?? 0),
       activeInstitutions: uniqueInstitutions.size,
       institutionsGrowth: pct(curInst, prevInst),
     };
     // 2. Genuine Recent Orders & Quotations (newest 50 only; the dashboard table shows 5)
     const RECENT_LIMIT = 50;
-    const byNewest = <T extends { createdAt?: Date | string }>(a: T, b: T) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-    const recentOrdersRaw = [...dbOrders].sort(byNewest).slice(0, RECENT_LIMIT);
     const combinedRecent: AdminOrder[] = [];
 
     // Map traditional orders
@@ -143,16 +161,11 @@ export async function getAdminDashboardOverview() {
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const mIdx = d.getMonth();
-      const mYear = d.getFullYear();
       const mLabel = monthNames[mIdx];
 
-      const matchingOrders = dbOrders.filter((o) => {
-        const cd = new Date(o.createdAt || Date.now());
-        return cd.getMonth() === mIdx && cd.getFullYear() === mYear;
-      });
-
-      const mOrdersCount = matchingOrders.length;
-      const mRevenue = matchingOrders.reduce((sum, o) => sum + (o.total || 0), 0);
+      const st = monthStat(d);
+      const mOrdersCount = st?.orders ?? 0;
+      const mRevenue = st?.revenue ?? 0;
 
       salesOverview.push({
         month: mLabel,
@@ -163,8 +176,8 @@ export async function getAdminDashboardOverview() {
 
     // 4. Genuine Best Selling Products from MongoDB Product collection (Top 5)
     const demandBySlug = new Map<string, number>();
-    for (const q of dbQuotes) if (q.preferredModel) demandBySlug.set(q.preferredModel, (demandBySlug.get(q.preferredModel) ?? 0) + 1);
-    for (const o of dbOrders) for (const slug of new Set((o.items ?? []).map((i) => i.slug))) demandBySlug.set(slug, (demandBySlug.get(slug) ?? 0) + 1);
+    for (const q of quoteDemand) demandBySlug.set(q._id, (demandBySlug.get(q._id) ?? 0) + q.n);
+    for (const o of orderStats?.demand ?? []) demandBySlug.set(o._id, (demandBySlug.get(o._id) ?? 0) + o.n);
 
     const bestSellers: BestSellerProduct[] = dbProducts
       .map((p) => {

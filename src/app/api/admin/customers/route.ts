@@ -3,7 +3,8 @@ import { connectDB } from "@/lib/mongodb";
 import { User } from "@/models/User";
 import { QuoteRequest } from "@/models/QuoteRequest";
 import { Order } from "@/models/Order";
-import { getSessionUser } from "@/lib/session";
+import { getSessionUser, checkApiRole } from "@/lib/session";
+import { Cart } from "@/models/Cart";
 import { checkApiPermission } from "@/lib/permissions-server";
 import { logAction } from "@/lib/audit";
 
@@ -196,4 +197,39 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+const MAX_BULK = 100;
+const isObjectId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id);
+
+/**
+ * DELETE /api/admin/customers { ids } — Admin / Super Admin only. Removes registered customer accounts (and their
+ * carts); their orders and quotations are kept for records. Quote-only contacts ("quote-client-…") are not accounts
+ * and are skipped.
+ */
+export async function DELETE(req: NextRequest) {
+  const auth = await checkApiRole(["super_admin", "admin"]);
+  if ("error" in auth) return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
+
+  const body = await req.json().catch(() => ({}));
+  const ids = Array.isArray(body?.ids) ? [...new Set(body.ids)] : [];
+  if (!ids.length || ids.length > MAX_BULK || !ids.every(isObjectId)) {
+    return NextResponse.json({ success: false, error: `Select between 1 and ${MAX_BULK} registered customers.` }, { status: 422 });
+  }
+
+  await connectDB();
+  // role: "customer" guard — this route can never delete an admin or manager account.
+  const customers = await User.find({ _id: { $in: ids }, role: "customer" }).select("email").lean();
+  const found = customers.map((c) => c._id);
+  await Promise.all([User.deleteMany({ _id: { $in: found } }), Cart.deleteMany({ customerId: { $in: found } })]);
+
+  await logAction({
+    actor: auth.user,
+    action: "customer_deleted",
+    entityType: "user",
+    entityId: found.map(String).join(","),
+    details: `${auth.user.name} (${auth.user.role}) deleted ${found.length} customer(s): ${customers.map((c) => c.email).join(", ")}`,
+  });
+
+  return NextResponse.json({ success: true, deleted: found.map(String) });
 }
