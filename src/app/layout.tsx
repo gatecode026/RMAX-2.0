@@ -44,6 +44,9 @@ export const metadata: Metadata = {
     description: "Advanced hygiene devices and products.",
     images: [{ url: "/images/logo.png", width: 476, height: 84, alt: SITE_NAME }],
   },
+  verification: {
+    google: "du9UKwVCfw-hd8x9GUGW5wQmpieThsPUJEIyrbHhC8o",
+  },
 };
 
 import { ToastProvider } from "@/components/ui/Toast";
