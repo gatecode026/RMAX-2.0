@@ -1,6 +1,13 @@
 export const SITE_NAME = "RMAX Solutions";
 
-export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+const rawSiteUrl =
+  (process.env.NEXT_PUBLIC_SITE_URL && !process.env.NEXT_PUBLIC_SITE_URL.includes("localhost")
+    ? process.env.NEXT_PUBLIC_SITE_URL
+    : undefined) ??
+  (process.env.APP_URL && !process.env.APP_URL.includes("localhost") ? process.env.APP_URL : undefined) ??
+  "https://www.rmaxiot.in";
+
+export const SITE_URL = rawSiteUrl.replace(/\/+$/, "");
 
 export const FOOTER_SUPPORT = [
   { label: "Help & FAQs", href: "/help" },
