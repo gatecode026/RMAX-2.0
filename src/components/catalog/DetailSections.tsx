@@ -123,13 +123,15 @@ export function OverviewSection({ text, image }: { text: string; image?: { src: 
         <p className="mt-4 text-body leading-[26px] text-muted">{text}</p>
       </div>
       {hasImage && image && (
-        <Image
-          src={image.src}
-          alt={image.alt}
-          width={image.width}
-          height={image.height}
-          className={cn("h-[220px] w-full rounded-[24px] sm:h-[276px]", image.height > image.width ? "bg-soft object-contain" : "object-cover")} // portrait photos are shown whole, not cropped
-        />
+        <div className="relative flex h-[220px] w-full items-center justify-center overflow-hidden rounded-[24px] border border-[#ECF1F8] bg-white p-3 shadow-[0_6px_24px_rgb(35_42_50/0.04)] sm:h-[276px]">
+          <Image
+            src={image.src}
+            alt={image.alt}
+            width={image.width}
+            height={image.height}
+            className="max-h-full w-auto object-contain"
+          />
+        </div>
       )}
     </section>
   );

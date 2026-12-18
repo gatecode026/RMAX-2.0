@@ -208,7 +208,7 @@ export default async function ProductPage({ params }: Params) {
       </div>
 
       <div className="mx-auto mt-8 flex w-full max-w-(--container-page) flex-col gap-6 px-5 sm:px-8 lg:px-8 xl:px-16">
-        <OverviewSection text={product.overview ?? product.summary ?? product.intro ?? ""} image={product.overviewImage} />
+        <OverviewSection text={product.overview ?? product.summary ?? product.intro ?? ""} image={product.image?.src ? product.image : product.overviewImage} />
 
         {Boolean(product.features?.length || product.applications?.length) && product.techSpecs?.length ? (
           <div className="grid items-start gap-6 lg:grid-cols-[1.24fr_1fr]">

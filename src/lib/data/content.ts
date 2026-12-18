@@ -73,6 +73,7 @@ async function readAllProducts(): Promise<ProductDTO[]> {
         ...p,
         image: main,
         cardImage: main,
+        overviewImage: p.overviewImage?.src && !p.overviewImage.src.includes("-hero_") ? p.overviewImage : main,
         gallery: imgs.map((i) => ({ src: i.url, thumb: i.url, alt: i.alt || p.title, kind: "image" as const })),
       };
     });
